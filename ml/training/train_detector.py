@@ -1,13 +1,23 @@
 """
 Fine-tune YOLOv8-nano to detect dog noses, then export ONNX for FastAPI.
 
-Phone Stage-2 recipe (RTX 4050 6GB), after phone_v1 labels exist:
+Clean merged_v2 recipe from COCO weights (RTX 4050 6GB):
 
     python train_detector.py ^
-      --weights ..\\runs\\detector\\yolov8n-nose-merged-v1\\weights\\best.pt ^
+      --weights ..\\yolov8n.pt ^
+      --data ..\\data\\detector\\merged_v2\\data.yaml ^
+      --epochs 65 --batch 16 --imgsz 640 --patience 15 ^
+      --scale 0.65 --mosaic 0.85 --mixup 0.10 --hsv-s 0.45 --hsv-v 0.40 --box 8.5 ^
+      --name yolov8n-nose-merged-v2 ^
+      --export-path ..\\..\\backend\\models\\nose_detector.candidate.onnx
+
+Phone Stage-2 fine-tune recipe (after phone_v1 labels exist):
+
+    python train_detector.py ^
+      --weights ..\\runs\\detector\\yolov8n-nose-merged-v2\\weights\\best.pt ^
       --data ..\\data\\detector\\phone_v1\\data.yaml ^
       --epochs 50 --batch 16 --imgsz 640 --patience 15 ^
-      --scale 0.55 --mosaic 1.0 --hsv-s 0.5 --hsv-v 0.4 ^
+      --scale 0.55 --mosaic 1.0 --hsv-s 0.5 --hsv-v 0.4 --box 8.5 ^
       --name yolov8n-nose-phone-v1 ^
       --export-path ..\\..\\backend\\models\\nose_detector.candidate.onnx
 
@@ -76,7 +86,7 @@ def train(args: argparse.Namespace) -> Path:
             patience=args.patience,
             workers=args.workers,
             pretrained=True,
-            plots=False,
+            plots=args.plots,
             verbose=False,
             cache="disk",
             save=True,
@@ -88,6 +98,7 @@ def train(args: argparse.Namespace) -> Path:
             hsv_v=args.hsv_v,
             hsv_h=args.hsv_h,
             blur=args.blur,
+            box=args.box,
         )
 
     best = RUNS_DIR / args.name / "weights" / "best.pt"
@@ -157,6 +168,9 @@ def main() -> None:
     parser.add_argument("--hsv-v", type=float, default=0.4, dest="hsv_v")
     parser.add_argument("--hsv-h", type=float, default=0.015, dest="hsv_h")
     parser.add_argument("--blur", type=float, default=0.05, help="Blur augmentation probability")
+    parser.add_argument("--box", type=float, default=8.5, help="Box regression loss gain")
+    parser.add_argument("--plots", action="store_true", default=True, help="Save YOLO PR/loss charts")
+    parser.add_argument("--no-plots", action="store_false", dest="plots")
     parser.add_argument(
         "--min-images",
         type=int,
