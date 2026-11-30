@@ -97,7 +97,6 @@ def train(args: argparse.Namespace) -> Path:
             hsv_s=args.hsv_s,
             hsv_v=args.hsv_v,
             hsv_h=args.hsv_h,
-            blur=args.blur,
             box=args.box,
         )
 
