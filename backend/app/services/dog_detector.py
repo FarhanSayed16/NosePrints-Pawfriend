@@ -89,20 +89,22 @@ class DogDetector:
 
     def head_roi(self, dog: DogBox, frame_h: int, frame_w: int) -> tuple[int, int, int, int]:
         """
-        Expand dog box slightly, then keep the upper portion (muzzle/head bias)
-        so Stage-2 nose search avoids paws/tail.
+        Expand dog box slightly; trim lower paws on tall standing/sitting shots,
+        but keep full padded box on wide/square curled or top-down dogs so the
+        nose is never clipped off.
         """
         x1, y1, x2, y2 = dog.bbox
-        bw, bh = x2 - x1, y2 - y1
-        pad_x = int(bw * settings.DOG_CROP_PAD)
-        pad_y = int(bh * settings.DOG_CROP_PAD)
+        bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+        pad_x = int(bw * max(settings.DOG_CROP_PAD, 0.10))
+        pad_y = int(bh * max(settings.DOG_CROP_PAD, 0.10))
         x1 = max(0, x1 - pad_x)
         y1 = max(0, y1 - pad_y)
         x2 = min(frame_w, x2 + pad_x)
         y2 = min(frame_h, y2 + pad_y)
-        # Keep top fraction of the dog box (head / upper body)
-        keep = settings.DOG_HEAD_HEIGHT_FRAC
-        y2 = min(frame_h, y1 + max(32, int((y2 - y1) * keep)))
+        # Tall box = standing/sitting portrait -> keep upper 72%; wide/square -> keep full box
+        if (y2 - y1) > (x2 - x1) * 1.15:
+            keep = max(settings.DOG_HEAD_HEIGHT_FRAC, 0.72)
+            y2 = min(frame_h, y1 + max(48, int((y2 - y1) * keep)))
         return clip_bbox((x1, y1, x2, y2), frame_w, frame_h) or (x1, y1, x2, y2)
 
 

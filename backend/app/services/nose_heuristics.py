@@ -407,26 +407,29 @@ def suggest_nose_bbox_norm(
     _hch, sch, vch = cv2.split(hsv)
     v = vch.astype(np.float32)
 
-    # Default: central face band. With dog box: upper-middle of the dog.
+    # Default: central face band. With dog box: tall portrait avoids paws; wide/curled allows lower muzzle.
     if dog_bbox is not None:
         dx1, dy1, dx2, dy2 = dog_bbox
         dx1, dy1 = max(0, dx1), max(0, dy1)
         dx2, dy2 = min(w, dx2), min(h, dy2)
         bh = max(1, dy2 - dy1)
         bw = max(1, dx2 - dx1)
-        # Upper 55% of dog box, inset horizontally
+        is_tall = bh > bw * 1.15
         y0 = dy1 + int(bh * 0.05)
-        y1 = dy1 + int(bh * 0.55)
-        x0 = dx1 + int(bw * 0.15)
-        x1 = dx2 - int(bw * 0.15)
+        y1 = dy1 + int(bh * (0.60 if is_tall else 0.85))
+        inset = 0.15 if is_tall else 0.10
+        x0 = dx1 + int(bw * inset)
+        x1 = dx2 - int(bw * inset)
     else:
         y0, y1 = int(h * 0.18), int(h * 0.78)
         x0, x1 = int(w * 0.22), int(w * 0.78)
     if y1 - y0 < 40 or x1 - x0 < 40:
         if dog_bbox is not None:
             dx1, dy1, dx2, dy2 = dog_bbox
+            bh_s = max(1, dy2 - dy1)
+            bw_s = max(1, dx2 - dx1)
             cx = (dx1 + dx2) / 2 / w
-            cy = (dy1 + 0.35 * (dy2 - dy1)) / h
+            cy = (dy1 + (0.35 if bh_s > bw_s * 1.15 else 0.50) * bh_s) / h
             side = 0.14
             return {
                 "x1": float(np.clip(cx - side / 2, 0.02, 0.85)),

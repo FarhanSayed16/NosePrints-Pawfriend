@@ -484,10 +484,17 @@ class NoseDetector:
             except Exception as exc:
                 logger.warning("Stage-1 dog detect skipped: %s", exc)
 
-        # ── Fallback: full-frame nose search ONLY if Stage-1 found no dog ─
-        # If a dog head was found but nose YOLO missed, full-frame search
-        # often locks onto paws/shadows — keep the head-scoped result/miss.
-        if (bbox is None or float(conf) < accept_conf) and dog_bbox_orig is None:
+        # ── Fallback: full-frame nose search if no dog found OR dog fills >55% (close-up face) ─
+        # On distant dogs (<=55%), full-frame search can lock onto paws/shadows; on close-ups,
+        # Stage-1 head_roi can clip the lower muzzle so full-frame recovery is safe.
+        dog_area_frac = 0.0
+        if dog_bbox_orig is not None:
+            dx1, dy1, dx2, dy2 = dog_bbox_orig
+            dog_area_frac = (
+                max(0, dx2 - dx1) * max(0, dy2 - dy1)
+            ) / max(1, orig_w * orig_h)
+        allow_full_fallback = (dog_bbox_orig is None) or (dog_area_frac > 0.55)
+        if (bbox is None or float(conf) < accept_conf) and allow_full_fallback:
             fb, fc = self._run_nose_search(
                 work_img,
                 primary_conf=primary_conf,
@@ -513,8 +520,8 @@ class NoseDetector:
             )
 
         x1, y1, x2, y2 = bbox
-        margin_x = int((x2 - x1) * 0.12)
-        margin_y = int((y2 - y1) * 0.12)
+        margin_x = int((x2 - x1) * 0.06)
+        margin_y = int((y2 - y1) * 0.06)
         cx1 = max(0, x1 - margin_x)
         cy1 = max(0, y1 - margin_y)
         cx2 = min(orig_w, x2 + margin_x)
