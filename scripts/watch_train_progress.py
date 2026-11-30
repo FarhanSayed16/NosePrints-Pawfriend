@@ -19,7 +19,7 @@ LOG_PATH = Path(
     r"C:\Users\farha\.gemini\antigravity\brain\3c0077ab-f56f-4082-b33c-cc0b1a33fbec\.system_generated\tasks\task-290.log"
 )
 TOTAL_EPOCHS = 65
-BATCH_RE = re.compile(r"(\d+)/(\d+)\s+([0-9.]+G).*?(\d+)%\s+.*?(\d+/\d+)\s+.*?(\d+:\d+|\d+s)<(\d+:\d+|\d+s)")
+BATCH_RE = re.compile(r"(\d+)/(\d+)\s+([0-9.]+G).*?(\d+)%\s+.*?(\d+/\d+)\s+.*?(\d+:\d+|\d+(?:\.\d+)?s)<(\d+:\d+|\d+(?:\.\d+)?s)")
 
 
 def parse_progress() -> dict:
