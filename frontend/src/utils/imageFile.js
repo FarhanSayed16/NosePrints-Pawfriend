@@ -112,10 +112,10 @@ export function formatCaptureError(err, fallback = "Could not use that photo") {
   if (typeof detail === "object") {
     const parts = [detail.message || fallback];
     if (Array.isArray(detail.issues) && detail.issues.length) {
-      parts.push(detail.issues.join(" "));
+      parts.push(detail.issues.map((s) => (/[.!?]$/.test(s) ? s : `${s}.`)).join(" "));
     }
     if (Array.isArray(detail.suggestions) && detail.suggestions.length) {
-      parts.push(detail.suggestions.join(" "));
+      parts.push(detail.suggestions.map((s) => (/[.!?]$/.test(s) ? s : `${s}.`)).join(" "));
     }
     return parts.join(" — ");
   }

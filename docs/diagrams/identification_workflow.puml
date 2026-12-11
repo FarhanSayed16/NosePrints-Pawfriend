@@ -1,0 +1,49 @@
+@startuml NosePrints_ML_Pipeline
+title NosePrints x PawFriend - Biometric Recognition Pipeline
+
+top to bottom direction
+skinparam shadowing false
+skinparam roundcorner 10
+skinparam defaultFontName SansSerif
+skinparam ArrowColor #334155
+skinparam CardBackgroundColor #F8FAFC
+skinparam CardBorderColor #475569
+skinparam DatabaseBackgroundColor #F5F3FF
+skinparam DatabaseBorderColor #6D28D9
+skinparam NoteBackgroundColor #FFFBEB
+skinparam NoteBorderColor #D97706
+
+card "1. Input Photo\nMobile Camera /\nGallery Upload" as Input #EFF6FF
+card "2. Stage-1 Dog Finder\nYOLOv8n COCO\n(Head ROI Crop)" as Stage1 #F0FDF4
+card "3. Stage-2 Nose Crop\nYOLOv8n merged_v2\n(+ User Tighten UI)" as Stage2 #F0FDF4
+card "4. Validation Gates\nSharpness, Brightness,\nAnti-Junk Checks" as Gates #FEFCE8
+
+card "5. Feature Embedder\nResNet50 + ArcFace\n(512-d L2 Vector)" as Embed #FFF7ED
+database "6. Vector Search\nPostgreSQL pgvector\nCosine Similarity" as DB
+card "7. Staff Verification\nJWT Portal Review ->\nOwner Contact Release" as Staff #FDF2F8
+
+Input -right-> Stage1 : "Full image"
+Stage1 -right-> Stage2 : "Head ROI"
+Stage2 -right-> Gates : "Tight crop"
+
+Gates -down-> Embed : "Valid nose only"
+
+Embed -left-> DB : "512-d query vector"
+DB -left-> Staff : "Top-K candidates\n(>= 0.56 / 0.60)"
+
+note top of Stage2
+  Falls back to zoom, CLAHE,
+  or 0.85x leather-assist box
+end note
+
+note top of Gates
+  Rejects blurry, dark, fur,
+  grid/keyboard, or skin inputs
+end note
+
+note bottom of Staff
+  Owner PII stays hidden until
+  human staff confirms match
+end note
+
+@enduml

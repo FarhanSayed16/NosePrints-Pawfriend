@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from app.services.dog_detector import DogBox, DogDetector
-from app.services.nose_detector import NoseDetector
+from app.services.nose_detector import NoseDetector, _is_plausible_nose_box
 from app.services.nose_heuristics import suggest_nose_bbox_norm
 
 
@@ -78,3 +78,49 @@ def test_wide_dog_assist_finds_nose_in_lower_half():
     assert hint is not None
     cy = (hint["y1"] + hint["y2"]) / 2.0
     assert cy > 0.60
+
+
+def test_plausible_nose_box_filters_wide_strips_and_qr_grids():
+    img = np.full((200, 220, 3), 150, dtype=np.uint8)
+    # Normal dark blob nose candidate
+    cv2.circle(img, (60, 60), 20, (25, 25, 25), -1)
+    # Crisp 3px B/W QR matrix patch (random pattern avoids symmetric Canny cancel)
+    rng = np.random.default_rng(7)
+    qr = np.kron((rng.integers(0, 2, (16, 16)) * 255).astype(np.uint8), np.ones((3, 3), dtype=np.uint8))
+    img[20:68, 130:178] = qr[:, :, None]
+
+    assert _is_plausible_nose_box(img, (35, 35, 85, 85))
+    assert not _is_plausible_nose_box(img, (10, 120, 190, 165))  # aspect 4.0 > 2.95
+    assert not _is_plausible_nose_box(img, (130, 20, 178, 68))  # QR checkerboard
+
+    # End-to-end _infer candidate fallback: candidate #1 QR (0.9) skipped for nose #2 (0.7)
+    nd = NoseDetector()
+    nd.input_name = "images"
+    nd.input_shape = [1, 3, 200, 220]
+    pred = np.zeros((1, 5, 8), dtype=np.float32)
+    pred[0, :, 0] = [154.0, 44.0, 48.0, 48.0, 0.90]
+    pred[0, :, 1] = [60.0, 60.0, 50.0, 50.0, 0.70]
+    nd.session = MagicMock()
+    nd.session.run.return_value = [pred]
+
+    bbox, conf = nd._infer(img, 0.25)
+    assert bbox is not None and abs(conf - 0.70) < 1e-4
+    assert bbox[0] <= 60 <= bbox[2] and bbox[1] <= 60 <= bbox[3]
+
+
+def test_zoom_windows_check_corners_when_center_misses():
+    nd = NoseDetector()
+    img = np.zeros((400, 400, 3), dtype=np.uint8)
+    calls = []
+
+    def _fake_infer(tile, conf_threshold):
+        calls.append(tile.shape[:2])
+        # Miss the 9 center tiles, hit on corner tile #10 (top-left quadrant)
+        if len(calls) == 10:
+            return (10, 10, 50, 50), 0.42
+        return None, 0.0
+
+    with patch.object(nd, "_infer", side_effect=_fake_infer):
+        bbox, conf = nd._infer_zoom_windows(img, 0.20)
+    assert len(calls) == 13
+    assert bbox is not None and abs(conf - 0.42) < 1e-4

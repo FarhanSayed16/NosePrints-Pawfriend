@@ -152,9 +152,14 @@ async def check_image_quality(
         detail = exc.detail
         issues = []
         if isinstance(detail, dict):
-            issues = list(detail.get("issues") or [])
-            if detail.get("message"):
-                issues = [detail["message"], *issues]
+            # Surface specific failure reasons first instead of burying them under a generic headline.
+            raw_issues = [
+                str(x).strip()
+                for x in (detail.get("issues") or [])
+                if isinstance(x, str) and x.strip()
+            ]
+            msg = str(detail.get("message") or "").strip()
+            issues = raw_issues if raw_issues else ([msg] if msg else [])
             scores = detail.get("scores") or {}
             return QualityCheckResult(
                 passed=False,

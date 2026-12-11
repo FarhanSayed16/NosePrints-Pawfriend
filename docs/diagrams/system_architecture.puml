@@ -1,0 +1,71 @@
+@startuml NosePrints_System_Architecture
+title NosePrints x PawFriend - System Architecture
+
+top to bottom direction
+skinparam shadowing false
+skinparam roundcorner 8
+skinparam componentStyle rectangle
+skinparam defaultFontName SansSerif
+skinparam packageStyle rectangle
+
+actor "Pet Owner / Volunteer" as User
+actor "PawFriend Staff" as Staff
+
+package "Client Layer (PWA)" #F4F8FB {
+  [React 19 + Vite 8 SPA\n(Home, Register, Identify,\nLost/Found, Staff Portal)] as SPA
+  [CameraCapture & NoseCropEditor\n(MediaDevices getUserMedia,\nCanvas JPEG Crop)] as CropUI
+  SPA -down-> CropUI
+}
+
+cloud "HTTPS / Proxy Layer" #F9FAFB {
+  [Cloudflare Tunnel (cloudflared)\n+ Vite Tunnel Proxy (:5173)] as Proxy
+}
+
+package "Backend API (Python 3.12 / FastAPI :8000)" #EEF6EE {
+  [API Routers (/api/v1/*)\nregister, dogs, noseprints,\nmatch, owners, auth] as Routers
+  [Security Middleware\nSliding-Window IP Rate Limit\nHS256 JWT + bcrypt Auth] as Security
+  Routers -right-> Security
+}
+
+package "Biometric Inference Pipeline (ONNX Runtime CPU)" #FFF8EB {
+  [Stage-1: dog_detector_coco.onnx\nYOLOv8n COCO (class 16)\nAspect-Aware head_roi()] as Stage1
+  [Stage-2: nose_detector.onnx\nYOLOv8n merged_v2\n+ Zoom / Rotation / CLAHE / 0.85x Assist] as Stage2
+  [Quality & Heuristic Gates\nEXIF, Sharpness, Brightness,\nEdge / FFT Grid / Color / Skin] as Gates
+  [Embedder: embedding_model.onnx\nResNet50 + ArcFace\nL2-Normalized 512-d Vector] as Embedder
+  [Cosine Matcher (matcher.py)\nMax Print Similarity per Dog\nThresholds: 0.60 / 0.56 / 0.51] as Matcher
+
+  Stage1 -right-> Stage2
+  Stage2 -down-> Gates
+  Gates -right-> Embedder
+  Embedder -right-> Matcher
+}
+
+package "Persistence & External Services" #F5F3FF {
+  database "PostgreSQL 16 + pgvector\n(Supabase or Docker)\nowners, dogs, nose_prints Vector(512),\nmatch_logs, staff_users, audit_logs" as DB
+  [Object Storage\nLocal uploads/ or S3 / R2 (boto3)] as Storage
+  [SMTP Email (Optional)\nsmtplib TLS Alerts & Invites] as SMTP
+}
+
+package "Offline ML Training Pipeline (PyTorch + CUDA RTX 4050)" #FDF2F8 {
+  [CVPR 2022 Challenge (6,000 dogs)\ntrain_embedding.py (ArcFace)] as TrainEmb
+  [Roboflow dog_nose v4 + Negatives\nbuild_merged_detector_v2.py\ntrain_detector.py + promote_nose_onnx.py] as TrainDet
+}
+
+User --> Proxy : "HTTPS Mobile / Desktop"
+Staff --> Proxy : "Staff Portal (/staff)"
+User ..> CropUI : "Camera / Gallery Photo"
+Proxy --> SPA
+SPA --> Proxy : "REST JSON / Multipart (/api/v1/*)"
+Proxy --> Routers
+
+Routers --> Stage1 : "detect-preview / identify / upload"
+Routers --> Gates : "prepare_nose_scan()"
+Matcher --> DB : "Cosine Search (1 - <=>)"
+Routers --> DB : "CRUD + Audit Logs"
+Routers --> Storage : "Save Nose & Dog Photos"
+Routers --> SMTP : "Confirmed Match & Staff Auth"
+
+TrainEmb ..> Embedder : "Export ONNX (opset 17)"
+TrainDet ..> Stage2 : "Gated ONNX Promotion (opset 12)"
+
+@enduml

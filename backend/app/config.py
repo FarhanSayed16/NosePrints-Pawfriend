@@ -65,17 +65,17 @@ class Settings(BaseSettings):
 
     # ── Image Quality Thresholds ──
     MIN_SHARPNESS_SCORE: float = 55.0  # scene / full-frame crops
-    # Tight client nose crops (dark leather) often score lower Laplacian — still usable
-    MIN_SHARPNESS_SCORE_CROP: float = 38.0
-    MIN_BRIGHTNESS: int = 35
-    MAX_BRIGHTNESS: int = 225
+    # Tight smartphone nose crops (smooth wet leather) can measure ~22-38 Laplacian
+    MIN_SHARPNESS_SCORE_CROP: float = 20.0
+    MIN_BRIGHTNESS: int = 20
+    MAX_BRIGHTNESS: int = 235
     MIN_NOSE_COVERAGE: float = 0.15  # Nose bbox must fill ≥ 15% of frame
 
     # ── G1 nose-crop heuristics (junk / keyboard / fabric filters) ──
-    NOSE_CROP_MIN_ASPECT: float = 0.55
-    NOSE_CROP_MAX_ASPECT: float = 1.85
-    NOSE_MAX_EDGE_DENSITY: float = 0.22
-    NOSE_MAX_GRID_REGULARITY: float = 0.42
+    NOSE_CROP_MIN_ASPECT: float = 0.45
+    NOSE_CROP_MAX_ASPECT: float = 2.45
+    NOSE_MAX_EDGE_DENSITY: float = 0.25
+    NOSE_MAX_GRID_REGULARITY: float = 0.27
     NOSE_MIN_LIKENESS: float = 0.36
     # Hasler–Süsstrunk colorfulness; blankets / UI screens score high, leather low
     NOSE_MAX_COLORFULNESS: float = 36.0
@@ -85,7 +85,7 @@ class Settings(BaseSettings):
     NOSE_MIN_DARK_CENTER: float = 0.40
     # Reject human-face / skin-heavy crops (dog black leather ≈ 0)
     NOSE_MAX_HUMAN_SKIN: float = 0.42
-    NOSE_MIN_LAPLACIAN: float = 22.0  # blank walls / flat fills
+    NOSE_MIN_LAPLACIAN: float = 18.0  # blank walls / flat fills
     NOSE_MAX_BBOX_FRAME_FRACTION: float = 0.85
     NOSE_MIN_BBOX_IN_CROP: float = 0.12
     # Client crop: detector box must not be nearly the entire crop (YOLO false full-frame)

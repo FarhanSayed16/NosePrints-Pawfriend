@@ -146,11 +146,13 @@ def prepare_nose_scan(image_bytes: bytes, *, pre_cropped: bool = False) -> Prepa
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # Client already framed the nose: if YOLO misses on a tight leather crop,
-    # soft-accept only when heuristics clearly look like nose leather (not fur/fabric).
-    if (
-        pre_cropped
-        and (detection.bbox is None or detection.crop is None or detection.crop.size == 0)
+    # Client already framed the nose: if YOLO misses or drops below threshold on a
+    # tight/angled leather crop, soft-accept only when heuristics clearly look like nose leather.
+    if pre_cropped and (
+        detection.bbox is None
+        or detection.crop is None
+        or detection.crop.size == 0
+        or float(detection.confidence) < settings.DETECTOR_MIN_ACCEPT_CONF
     ):
         full = detection.original
         fh, fw = full.shape[:2]
@@ -171,8 +173,20 @@ def prepare_nose_scan(image_bytes: bytes, *, pre_cropped: bool = False) -> Prepa
                 bbox=(0, 0, fw, fh),
                 confidence=max(float(detection.confidence), settings.DETECTOR_MIN_ACCEPT_CONF),
             )
-        else:
+        elif detection.bbox is None or detection.crop is None or detection.crop.size == 0:
             raise HTTPException(status_code=422, detail=NO_NOSE_DETAIL)
+        elif not provisional.passed and provisional.issues:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    **HEURISTIC_DETAIL,
+                    "issues": provisional.issues,
+                    "scores": {
+                        **provisional.scores,
+                        "detector_confidence": round(float(detection.confidence), 4),
+                    },
+                },
+            )
 
     # Full-frame reject only on uncropped scene photos — never on client crops
     _require_detection(detection, reject_full_frame=not pre_cropped)
@@ -206,7 +220,9 @@ def prepare_nose_scan(image_bytes: bytes, *, pre_cropped: bool = False) -> Prepa
                 ch, cw = second.original.shape[:2]
                 bbox = second.bbox
                 orig_h, orig_w = ch, cw
-        elif pre_cropped and settings.NOSE_REDETECT_SOFT_FALLBACK:
+        elif (
+            pre_cropped or confidence >= settings.DETECTOR_MIN_ACCEPT_CONF
+        ) and settings.NOSE_REDETECT_SOFT_FALLBACK:
             # Tight real-nose crops often confuse a second YOLO pass — keep first
             # only when likeness is clearly nose-like (blocks fur/blanket soft-pass).
             fallback = assess_nose_crop_heuristics(

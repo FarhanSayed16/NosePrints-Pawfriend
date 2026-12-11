@@ -11,7 +11,6 @@ const PHASE = {
   IDLE: "idle",
   PREPARING: "preparing",
   DETECTING: "detecting",
-  VALIDATING: "validating",
   CROPPING: "cropping",
 };
 
@@ -20,49 +19,26 @@ const qualityCache = new Map();
 export default function PhotoIntake({ onCapture, mode = "single", onCroppingChange }) {
   const [tab, setTab] = useState("camera");
   const [phase, setPhase] = useState(PHASE.IDLE);
+  const [validating, setValidating] = useState(false);
   const [error, setError] = useState(null);
-  const [rejectFlash, setRejectFlash] = useState(null);
   const [cropSrc, setCropSrc] = useState(null);
   const [cropBox, setCropBox] = useState(null);
   const [cropMsg, setCropMsg] = useState("");
+  const [cropError, setCropError] = useState("");
   const [pending, setPending] = useState([]); // { blob, url }
   const [pickPreview, setPickPreview] = useState(null);
   const [inlineStatus, setInlineStatus] = useState("");
   const pendingUrlsRef = useRef([]);
   const lastDetectRef = useRef(null); // { key, bbox, message }
-  const rejectTimerRef = useRef(null);
 
   const clearIntakeError = () => {
     setError(null);
-    setRejectFlash(null);
-    if (rejectTimerRef.current) {
-      clearTimeout(rejectTimerRef.current);
-      rejectTimerRef.current = null;
-    }
+    setCropError("");
   };
-
-  const showRejectOnce = (message) => {
-    // Never leave a sticky red banner on the idle camera (confused field screenshots).
-    // Soft hint only — clears when user Flip/shutter/tab or starts a new crop.
-    if (rejectTimerRef.current) clearTimeout(rejectTimerRef.current);
-    setError(null);
-    setRejectFlash(message);
-    rejectTimerRef.current = setTimeout(() => {
-      setRejectFlash(null);
-      rejectTimerRef.current = null;
-    }, 20000);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (rejectTimerRef.current) clearTimeout(rejectTimerRef.current);
-    };
-  }, []);
 
   const maxPhotos = mode === "multi" ? 5 : 1;
   const minPhotos = mode === "multi" ? 3 : 1;
   const heavyBusy = phase === PHASE.PREPARING || phase === PHASE.DETECTING;
-  const validating = phase === PHASE.VALIDATING;
 
   useEffect(() => {
     onCroppingChange?.(phase === PHASE.CROPPING);
@@ -112,22 +88,34 @@ export default function PhotoIntake({ onCapture, mode = "single", onCroppingChan
     );
   };
 
-  /** Server nose gate before treating a crop as queued (stops “saved” junk UI). */
+  /** Keep crop editor open on rejection so user can adjust the box without re-uploading. */
   const validateAndQueue = async (blob) => {
     setError(null);
-    setPhase(PHASE.VALIDATING);
+    setCropError("");
+    setValidating(true);
     setInlineStatus("Checking crop…");
     const key = blobCacheKey(blob);
+    const acceptCrop = () => {
+      if (cropSrc) URL.revokeObjectURL(cropSrc);
+      setCropSrc(null);
+      setCropBox(null);
+      setCropError("");
+      setValidating(false);
+      addBlob(blob);
+    };
+    const rejectCrop = (msg) => {
+      setCropError(msg);
+      setValidating(false);
+      setInlineStatus("");
+    };
     try {
       if (qualityCache.has(key)) {
         const cached = qualityCache.get(key);
         if (!cached.passed) {
-          showRejectOnce(cached.message);
-          setPhase(PHASE.IDLE);
-          setInlineStatus("");
+          rejectCrop(cached.message);
           return;
         }
-        addBlob(blob);
+        acceptCrop();
         return;
       }
       const res = await checkImageQuality(blob, { preCropped: true });
@@ -136,26 +124,24 @@ export default function PhotoIntake({ onCapture, mode = "single", onCroppingChan
           ? res.data.issues.filter((x) => typeof x === "string" && x.trim())
           : [];
         const message =
-          issues[0] ||
-          "That crop did not look like nose leather. Pinch until ONLY the wet black/pink leather fills the circle, then try again.";
+          issues
+            .slice(0, 2)
+            .map((s) => (/[.!?]$/.test(s) ? s : `${s}.`))
+            .join(" ") ||
+          "Crop did not look like nose leather. Drag the box over ONLY the wet dark/pink nose and try again.";
         qualityCache.set(key, { passed: false, message });
-        showRejectOnce(message);
-        setPhase(PHASE.IDLE);
-        setInlineStatus("");
+        rejectCrop(message);
         return;
       }
       qualityCache.set(key, { passed: true, message: "" });
-      addBlob(blob);
+      acceptCrop();
     } catch (err) {
-      showRejectOnce(formatCaptureError(err, formatApiError(err, "Could not verify this nose crop.")));
-      setPhase(PHASE.IDLE);
-      setInlineStatus("");
+      rejectCrop(formatCaptureError(err, formatApiError(err, "Could not verify this nose crop.")));
     }
   };
 
   const openCrop = async (file) => {
     clearIntakeError();
-    setRejectFlash(null);
     setInlineStatus("");
     setPhase(PHASE.PREPARING);
     const thumb = URL.createObjectURL(file);
@@ -233,20 +219,14 @@ export default function PhotoIntake({ onCapture, mode = "single", onCroppingChan
     openCrop(files[0]);
   };
 
-  const confirmCrop = (blob) => {
-    if (cropSrc) URL.revokeObjectURL(cropSrc);
-    setCropSrc(null);
-    setCropBox(null);
-    setTab("camera");
-    validateAndQueue(blob);
-  };
+  const confirmCrop = (blob) => validateAndQueue(blob);
 
   const cancelCrop = () => {
     if (cropSrc) URL.revokeObjectURL(cropSrc);
     setCropSrc(null);
     setCropBox(null);
+    setValidating(false);
     clearIntakeError();
-    setRejectFlash(null);
     setPhase(PHASE.IDLE);
   };
 
@@ -294,12 +274,6 @@ export default function PhotoIntake({ onCapture, mode = "single", onCroppingChan
         </div>
       )}
 
-      {!error && rejectFlash && phase === PHASE.IDLE && (
-        <p className="intake-reject-hint" role="status">
-          {rejectFlash}
-        </p>
-      )}
-
       {validating && inlineStatus && (
         <p className="intake-inline-status" role="status">
           {inlineStatus}
@@ -311,8 +285,13 @@ export default function PhotoIntake({ onCapture, mode = "single", onCroppingChan
           imageUrl={cropSrc}
           initialBox={cropBox}
           message={cropMsg}
+          errorMessage={cropError}
+          busy={validating}
           onConfirm={confirmCrop}
           onCancel={cancelCrop}
+          onBoxChange={() => {
+            if (cropError) setCropError("");
+          }}
         />
       )}
 
@@ -332,8 +311,8 @@ export default function PhotoIntake({ onCapture, mode = "single", onCroppingChan
       {phase === PHASE.IDLE && tab === "gallery" && (
         <div className="upload-pane glass-card">
           <p>
-            Pick a nose photo. Pinch until <strong>ONLY the wet black/pink leather</strong> fills
-            the circle — not eyes, muzzle, or whole head.
+            Pick a dog photo. Next, tap the nose in the crop editor so{" "}
+            <strong>ONLY the wet nose leather</strong> stays inside the circle.
           </p>
           <div className="upload-actions">
             <label className={`btn btn-primary ${heavyBusy || validating ? "disabled" : ""}`}>
@@ -391,7 +370,10 @@ export default function PhotoIntake({ onCapture, mode = "single", onCroppingChan
             <button
               className="btn btn-outline btn-sm add-more-btn"
               type="button"
-              onClick={() => setTab("camera")}
+              onClick={() => {
+                clearIntakeError();
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
             >
               <Icon name="camera" size={14} /> Add another crop
             </button>

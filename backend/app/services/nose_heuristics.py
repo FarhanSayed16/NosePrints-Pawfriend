@@ -37,19 +37,30 @@ def edge_density(gray: np.ndarray) -> float:
 
 def grid_regularity(gray: np.ndarray) -> float:
     """
-    Rough keyboard/grill detector: strong periodic structure via FFT energy
-    along axes. Returns 0–1 (higher = more grid-like).
+    Rough keyboard/grill detector: high-frequency periodic axis energy via FFT
+    with border tapering and a smooth-blob DC cutout (14px) so dark ovals on
+    lighter fur do not trigger false keyboard alarms. Returns 0–1.
     """
     h, w = gray.shape[:2]
     if h < 32 or w < 32:
         return 0.0
-    small = cv2.resize(gray, (128, 128), interpolation=cv2.INTER_AREA)
-    f = np.fft.fftshift(np.fft.fft2(small.astype(np.float32)))
+    small = cv2.resize(gray, (128, 128), interpolation=cv2.INTER_AREA).astype(np.float32)
+    small -= float(np.mean(small))
+    # Tukey-style 20% border taper removes boundary wrap-around without erasing outer grid keys.
+    x = np.linspace(0.0, 1.0, 128, dtype=np.float32)
+    t = np.ones(128, dtype=np.float32)
+    left = x < 0.1
+    right = x >= 0.9
+    t[left] = 0.5 * (1.0 + np.cos(10.0 * np.pi * (x[left] - 0.1)))
+    t[right] = 0.5 * (1.0 + np.cos(10.0 * np.pi * (x[right] - 0.9)))
+    small *= np.outer(t, t)
+
+    f = np.fft.fftshift(np.fft.fft2(small))
     mag = np.abs(f)
     cy, cx = 64, 64
-    mag[cy - 2 : cy + 3, cx - 2 : cx + 3] = 0  # drop DC
-    # Energy near horizontal / vertical frequency bands
-    band = 4
+    yy, xx = np.ogrid[:128, :128]
+    mag[(yy - cy) ** 2 + (xx - cx) ** 2 <= 14**2] = 0
+    band = 3
     horiz = float(np.sum(mag[cy - band : cy + band + 1, :]))
     vert = float(np.sum(mag[:, cx - band : cx + band + 1]))
     total = float(np.sum(mag)) + 1e-6
@@ -81,8 +92,11 @@ def hue_spread_degrees(bgr: np.ndarray) -> float:
         return 0.0
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     h, s, v = cv2.split(hsv)
-    mask = (s > 35) & (v > 40) & (v < 245)
-    if int(np.count_nonzero(mask)) < 40:
+    chroma = np.max(bgr, axis=2).astype(np.int16) - np.min(bgr, axis=2).astype(np.int16)
+    # Require absolute RGB chroma >= 30 so near-grey/shadow pixels (v=41) do not trigger false hues.
+    mask = (s > 50) & (v > 45) & (v < 245) & (chroma >= 30)
+    min_pixels = max(40, int(0.02 * bgr.shape[0] * bgr.shape[1]))
+    if int(np.count_nonzero(mask)) < min_pixels:
         return 0.0
     # Hue is 0–179 in OpenCV; map to radians on a circle
     angles = h[mask].astype(np.float64) * (2.0 * np.pi / 180.0)
@@ -113,7 +127,12 @@ def dark_center_score(gray: np.ndarray) -> float:
     c_mean = float(np.mean(center))
     b_mean = float(np.mean(border))
     dark_center = np.clip((b_mean - c_mean) / 80.0, -0.5, 1.0)
-    return float((dark_center + 0.5) / 1.5)
+    contrast = float((dark_center + 0.5) / 1.5)
+    # Tight leather crops have dark pixels on both center and border; reward textured dark leather.
+    if float(np.std(center)) >= 12.0:
+        dark_pixels = float(np.mean(center < 100))
+        return max(contrast, min(1.0, 0.88 * dark_pixels))
+    return contrast
 
 
 def pink_leather_score(bgr: np.ndarray) -> float:
@@ -300,7 +319,8 @@ def assess_nose_crop_heuristics(
             "Crop only the black/pink nose."
         )
 
-    if hue_std > settings.NOSE_MAX_HUE_SPREAD:
+    # Guard against noisy hue variance on muted fur/pavement crops whose overall colorfulness is low.
+    if hue_std > settings.NOSE_MAX_HUE_SPREAD and cf >= 26.0:
         issues.append(
             "Too many different colours in the crop — use a tight box on the nose leather only, "
             "not a blanket, coat, or busy background."

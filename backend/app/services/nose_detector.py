@@ -116,6 +116,59 @@ def decode_yolov8(
     )
 
 
+def decode_yolov8_candidates(
+    output: np.ndarray,
+    *,
+    orig_w: int,
+    orig_h: int,
+    scale: float,
+    pad: tuple[float, float],
+    conf_threshold: float,
+    iou_threshold: float = 0.45,
+    class_id: int | None = None,
+) -> list[tuple[tuple[int, int, int, int], float]]:
+    """Return clipped (bbox, conf) candidates in original pixels, best-first."""
+    pred = _to_predictions(output)
+    if pred.shape[1] < 5:
+        raise ValueError(f"YOLO prediction width {pred.shape[1]} < 5")
+
+    cx, cy, bw, bh = pred[:, 0], pred[:, 1], pred[:, 2], pred[:, 3]
+    class_scores = pred[:, 4:]
+    if class_id is not None:
+        if class_id >= class_scores.shape[1]:
+            return []
+        conf = class_scores[:, class_id]
+    else:
+        conf = class_scores.max(axis=1)
+    mask = conf >= conf_threshold
+    if not np.any(mask):
+        return []
+
+    cx, cy, bw, bh, conf = cx[mask], cy[mask], bw[mask], bh[mask], conf[mask]
+    x1 = cx - bw / 2
+    y1 = cy - bh / 2
+    x2 = cx + bw / 2
+    y2 = cy + bh / 2
+    boxes = np.stack([x1, y1, x2, y2], axis=1)
+
+    keep = nms_xyxy(boxes, conf, iou_threshold)
+    if not keep:
+        return []
+
+    pad_x, pad_y = pad
+    results: list[tuple[tuple[int, int, int, int], float]] = []
+    for i in sorted(keep, key=lambda idx: float(conf[idx]), reverse=True):
+        box = boxes[i].copy()
+        box[0] = (box[0] - pad_x) / scale
+        box[1] = (box[1] - pad_y) / scale
+        box[2] = (box[2] - pad_x) / scale
+        box[3] = (box[3] - pad_y) / scale
+        clipped = clip_bbox(box, orig_w, orig_h)
+        if clipped is not None:
+            results.append((clipped, float(conf[i])))
+    return results
+
+
 def decode_yolov8_multiclass(
     output: np.ndarray,
     *,
@@ -132,44 +185,38 @@ def decode_yolov8_multiclass(
 
     class_id: if set (e.g. COCO dog=16), only that class; else max over classes.
     """
-    pred = _to_predictions(output)
-    if pred.shape[1] < 5:
-        raise ValueError(f"YOLO prediction width {pred.shape[1]} < 5")
+    candidates = decode_yolov8_candidates(
+        output,
+        orig_w=orig_w,
+        orig_h=orig_h,
+        scale=scale,
+        pad=pad,
+        conf_threshold=conf_threshold,
+        iou_threshold=iou_threshold,
+        class_id=class_id,
+    )
+    return candidates[0] if candidates else (None, 0.0)
 
-    cx, cy, bw, bh = pred[:, 0], pred[:, 1], pred[:, 2], pred[:, 3]
-    class_scores = pred[:, 4:]
-    if class_id is not None:
-        if class_id >= class_scores.shape[1]:
-            return None, 0.0
-        conf = class_scores[:, class_id]
-    else:
-        conf = class_scores.max(axis=1)
-    mask = conf >= conf_threshold
-    if not np.any(mask):
-        return None, 0.0
 
-    cx, cy, bw, bh, conf = cx[mask], cy[mask], bw[mask], bh[mask], conf[mask]
-    x1 = cx - bw / 2
-    y1 = cy - bh / 2
-    x2 = cx + bw / 2
-    y2 = cy + bh / 2
-    boxes = np.stack([x1, y1, x2, y2], axis=1)
+def _is_plausible_nose_box(img: np.ndarray, bbox: tuple[int, int, int, int]) -> bool:
+    """Reject impossible strips (>2.95 aspect) and crisp binary/QR artifacts."""
+    x1, y1, x2, y2 = bbox
+    bw, bh = x2 - x1, y2 - y1
+    if bw <= 0 or bh <= 0:
+        return False
+    # shortcut: remove once QR/keyboard negatives are trained into Stage-2
+    if max(bw, bh) / max(1, min(bw, bh)) > 2.95:
+        return False
+    if bw >= 16 and bh >= 16:
+        crop = img[y1:y2, x1:x2]
+        if crop.size > 0:
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+            if float(cv2.Laplacian(gray, cv2.CV_64F).var()) > 9000.0:
+                from app.services.nose_heuristics import edge_density
 
-    keep = nms_xyxy(boxes, conf, iou_threshold)
-    if not keep:
-        return None, 0.0
-
-    best_i = max(keep, key=lambda i: float(conf[i]))
-    box = boxes[best_i].copy()
-    best_conf = float(conf[best_i])
-
-    pad_x, pad_y = pad
-    box[0] = (box[0] - pad_x) / scale
-    box[1] = (box[1] - pad_y) / scale
-    box[2] = (box[2] - pad_x) / scale
-    box[3] = (box[3] - pad_y) / scale
-
-    return clip_bbox(box, orig_w, orig_h), best_conf
+                if edge_density(gray) > 0.18:
+                    return False
+    return True
 
 
 def clip_bbox(
@@ -267,7 +314,7 @@ class NoseDetector:
         blob = np.transpose(blob, (2, 0, 1))[None, ...]
 
         outputs = self.session.run(None, {self.input_name: blob})
-        return decode_yolov8(
+        candidates = decode_yolov8_candidates(
             outputs[0],
             orig_w=orig_w,
             orig_h=orig_h,
@@ -275,6 +322,10 @@ class NoseDetector:
             pad=pad,
             conf_threshold=conf_threshold,
         )
+        for cand_bbox, cand_conf in candidates:
+            if _is_plausible_nose_box(img, cand_bbox):
+                return cand_bbox, cand_conf
+        return None, 0.0
 
     @staticmethod
     def _clahe_bgr(img: np.ndarray) -> np.ndarray:
@@ -301,9 +352,8 @@ class NoseDetector:
         best_bbox = None
         best_conf = 0.0
 
-        # (width_frac, height_frac, center_x, center_y) — includes top-down
-        # muzzle bias (cy ≥ 0.55) common on phone stray photos.
-        windows = (
+        # Center/muzzle windows first; off-center corners only if all center tiles miss.
+        center_windows = (
             (0.70, 0.70, 0.50, 0.42),
             (0.55, 0.55, 0.50, 0.38),
             (0.42, 0.42, 0.50, 0.36),
@@ -314,29 +364,38 @@ class NoseDetector:
             (0.45, 0.40, 0.45, 0.58),
             (0.45, 0.40, 0.55, 0.58),
         )
-        for wf, hf, cx, cy in windows:
-            bw = max(32, int(round(work_w * wf)))
-            bh = max(32, int(round(work_h * hf)))
-            x1 = int(round(cx * work_w - bw / 2))
-            y1 = int(round(cy * work_h - bh / 2))
-            x1 = max(0, min(x1, work_w - bw))
-            y1 = max(0, min(y1, work_h - bh))
-            x2, y2 = x1 + bw, y1 + bh
-            tile = source[y1:y2, x1:x2]
-            if tile.size == 0:
-                continue
-            bbox_t, conf_t = self._infer(tile, conf_threshold)
-            if bbox_t is None:
-                continue
-            mapped = (
-                bbox_t[0] + x1,
-                bbox_t[1] + y1,
-                bbox_t[2] + x1,
-                bbox_t[3] + y1,
-            )
-            if conf_t > best_conf:
-                best_conf = conf_t
-                best_bbox = mapped
+        corner_windows = (
+            (0.55, 0.55, 0.26, 0.26),
+            (0.55, 0.55, 0.74, 0.26),
+            (0.55, 0.55, 0.26, 0.74),
+            (0.55, 0.55, 0.74, 0.74),
+        )
+        for group in (center_windows, corner_windows):
+            for wf, hf, cx, cy in group:
+                bw = max(32, int(round(work_w * wf)))
+                bh = max(32, int(round(work_h * hf)))
+                x1 = int(round(cx * work_w - bw / 2))
+                y1 = int(round(cy * work_h - bh / 2))
+                x1 = max(0, min(x1, work_w - bw))
+                y1 = max(0, min(y1, work_h - bh))
+                x2, y2 = x1 + bw, y1 + bh
+                tile = source[y1:y2, x1:x2]
+                if tile.size == 0:
+                    continue
+                bbox_t, conf_t = self._infer(tile, conf_threshold)
+                if bbox_t is None:
+                    continue
+                mapped = (
+                    bbox_t[0] + x1,
+                    bbox_t[1] + y1,
+                    bbox_t[2] + x1,
+                    bbox_t[3] + y1,
+                )
+                if conf_t > best_conf:
+                    best_conf = conf_t
+                    best_bbox = mapped
+            if best_bbox is not None:
+                break
         return best_bbox, best_conf
 
     def _detect_on_work(
@@ -376,11 +435,16 @@ class NoseDetector:
                 if zoom_bbox is not None:
                     bbox, conf = zoom_bbox, zoom_conf
                 else:
-                    zoom_bbox, zoom_conf = self._infer_zoom_windows(
-                        work_img, loose, enhance=True
-                    )
-                    if zoom_bbox is not None:
-                        bbox, conf = zoom_bbox, zoom_conf
+                    # Fallback CLAHE on whole ROI first, then CLAHE zoom tiles
+                    bbox_c, conf_c = self._infer(self._clahe_bgr(work_img), retry_conf)
+                    if bbox_c is not None:
+                        bbox, conf = bbox_c, conf_c
+                    else:
+                        zoom_bbox, zoom_conf = self._infer_zoom_windows(
+                            work_img, loose, enhance=True
+                        )
+                        if zoom_bbox is not None:
+                            bbox, conf = zoom_bbox, zoom_conf
         return bbox, conf
 
     def _run_nose_search(
@@ -459,8 +523,6 @@ class NoseDetector:
                         dog_conf = float(dog.confidence)
                         head = work_img[hy1:hy2, hx1:hx2]
                         if head.size > 0 and min(head.shape[:2]) >= 32:
-                            # Boost leather contrast on the head ROI before Stage-2 YOLO
-                            head = self._clahe_bgr(head)
                             nb, nc = self._run_nose_search(
                                 head,
                                 primary_conf=primary_conf,

@@ -9,6 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.schemas import QualityCheckResult
+from app.routers.noseprints import router as noseprints_router
 from app.services.capture_pipeline import prepare_nose_scan
 from app.services.nose_detector import DetectionResult
 from app.services.nose_heuristics import assess_nose_crop_heuristics, nose_likeness
@@ -173,3 +174,138 @@ def test_g0_no_nose_still_rejected_before_heuristics():
             prepare_nose_scan(b"x", pre_cropped=True)
         assert exc.value.status_code == 422
         assert "No dog nose" in exc.value.detail["message"]
+
+
+def test_quality_check_surfaces_specific_issue_before_generic_message():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(noseprints_router, prefix="/api/v1")
+    exc = HTTPException(
+        status_code=422,
+        detail={
+            "message": "Generic wrapper headline",
+            "issues": ["Nose crop too blurry (sharpness: 12.0, minimum: 38.0)."],
+            "scores": {"sharpness": 12.0},
+        },
+    )
+    with patch("app.routers.noseprints.prepare_nose_scan", side_effect=exc):
+        res = TestClient(app).post(
+            "/api/v1/noseprints/quality-check?pre_cropped=true",
+            files={"file": ("crop.jpg", b"jpegbytes", "image/jpeg")},
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["passed"] is False
+    assert body["issues"][0].startswith("Nose crop too blurry")
+
+
+def test_calibrated_bounds_allow_shaded_horizontal_and_smooth_leather_crops():
+    """Calibrated crop thresholds allow realistic aspect (~2.06), dark shade (~34), and ~25 Laplacian."""
+    from app.services.quality import assess_crop_quality
+
+    # Shaded dark horizontal nose leather (aspect ~2.06, dark center, smooth texture)
+    img = np.full((90, 185, 3), 58, dtype=np.uint8)
+    cv2.ellipse(img, (92, 45), (52, 26), 0, 0, 360, (24, 24, 26), -1)
+    cv2.ellipse(img, (72, 42), (10, 8), 0, 0, 360, (8, 8, 10), -1)
+    cv2.ellipse(img, (112, 42), (10, 8), 0, 0, 360, (8, 8, 10), -1)
+    # Add fine leather pores so Laplacian sits around ~25-45 (not flat)
+    rng = np.random.default_rng(7)
+    noise = rng.integers(-6, 7, size=(52, 104, 1), dtype=np.int16)
+    roi = img[19:71, 40:144].astype(np.int16) + noise
+    img[19:71, 40:144] = np.clip(roi, 0, 255).astype(np.uint8)
+
+    q = assess_crop_quality(img, (0, 0, 185, 90), 185, 90, check_coverage=False)
+    h = assess_nose_crop_heuristics(img, pre_cropped=True)
+    assert q.brightness_score >= 20
+    assert q.passed is True, q.issues
+    assert 2.0 <= h.scores["aspect_ratio"] <= 2.45
+    assert h.passed is True, h.issues
+
+
+def test_calibrated_bounds_still_reject_pitch_dark_or_bar_aspect():
+    from app.services.quality import assess_crop_quality
+
+    pitch_dark = np.full((120, 120, 3), 10, dtype=np.uint8)
+    q = assess_crop_quality(pitch_dark, (0, 0, 120, 120), 120, 120, check_coverage=False)
+    assert q.passed is False
+
+    bar = np.full((40, 140, 3), 50, dtype=np.uint8)
+    h = assess_nose_crop_heuristics(bar, pre_cropped=True)
+    assert h.passed is False
+
+
+def test_pre_cropped_low_conf_yolo_hit_soft_accepts_strong_nose_leather(fixtures):
+    """Low-conf angled/closeup YOLO hits (e.g. 0.13) on clear nose leather must soft-accept on pre_cropped=True."""
+    data = fixtures["nose_like"].read_bytes()
+    img = _bgr_from_bytes(data)
+    low_hit = DetectionResult(
+        original=img,
+        crop=img[40:120, 40:120].copy(),
+        bbox=(40, 40, 120, 120),
+        confidence=0.13,
+    )
+    with (
+        patch("app.services.capture_pipeline.nose_detector") as det,
+        patch("app.services.capture_pipeline.assess_crop_quality", return_value=_ok_quality()),
+        patch("app.services.capture_pipeline.settings.DETECTOR_MIN_ACCEPT_CONF", 0.28),
+        patch("app.services.capture_pipeline.settings.NOSE_REDETECT_ON_CROP", True),
+        patch("app.services.capture_pipeline._redetect_on_crop", return_value=low_hit),
+    ):
+        det.is_loaded = True
+        det.detect.return_value = low_hit
+        scan = prepare_nose_scan(data, pre_cropped=True)
+        assert scan.crop is not None
+        assert scan.confidence >= 0.28
+
+
+def test_pre_cropped_low_conf_yolo_hit_still_rejects_keyboard_and_wall(fixtures):
+    """Even with a low-conf YOLO hit (< 0.28), pre_cropped soft-accept must reject keyboards and blank walls."""
+    for key in ("keyboard", "blank_wall"):
+        data = fixtures[key].read_bytes()
+        img = _bgr_from_bytes(data)
+        low_hit = DetectionResult(
+            original=img,
+            crop=img[10:70, 10:70].copy(),
+            bbox=(10, 10, 70, 70),
+            confidence=0.14,
+        )
+        with (
+            patch("app.services.capture_pipeline.nose_detector") as det,
+            patch("app.services.capture_pipeline.assess_crop_quality", return_value=_ok_quality()),
+            patch("app.services.capture_pipeline.settings.DETECTOR_MIN_ACCEPT_CONF", 0.28),
+            patch("app.services.capture_pipeline.settings.NOSE_REDETECT_ON_CROP", True),
+        ):
+            det.is_loaded = True
+            det.detect.return_value = low_hit
+            with pytest.raises(HTTPException) as exc:
+                prepare_nose_scan(data, pre_cropped=True)
+            assert exc.value.status_code == 422
+
+
+def test_tight_textured_black_leather_with_darker_nostril_edges_passes():
+    """Tight black-nose crops whose outer edges include dark nostrils must still pass dark_center."""
+    crop = np.full((120, 140, 3), 24, dtype=np.uint8)
+    rng = np.random.default_rng(42)
+    pores = rng.integers(-14, 15, size=(120, 140, 1), dtype=np.int16)
+    crop = np.clip(crop.astype(np.int16) + pores + 24, 0, 255).astype(np.uint8)
+    cv2.ellipse(crop, (35, 60), (14, 10), 0, 0, 360, (10, 10, 12), -1)
+    cv2.ellipse(crop, (105, 60), (14, 10), 0, 0, 360, (10, 10, 12), -1)
+    h = assess_nose_crop_heuristics(crop, pre_cropped=True)
+    assert h.scores["dark_center"] >= 0.40
+    assert h.passed is True, h.issues
+
+
+def test_dark_shadow_rgb_tint_does_not_trigger_hue_spread_on_dog_nose():
+    """Near-monochrome dog noses with minor blue/warm shadow noise must not fail hue_spread."""
+    crop = np.full((120, 120, 3), (88, 92, 98), dtype=np.uint8)
+    # Dark center leather with subtle shadow color variation (chroma < 25)
+    cv2.ellipse(crop, (60, 60), (36, 28), 0, 0, 360, (30, 36, 42), -1)
+    crop[45:75, 45:60] = (46, 38, 34)
+    crop[45:75, 60:75] = (34, 42, 50)
+    rng = np.random.default_rng(9)
+    crop = np.clip(crop.astype(np.int16) + rng.integers(-6, 7, size=crop.shape), 0, 255).astype(np.uint8)
+    h = assess_nose_crop_heuristics(crop, pre_cropped=True)
+    assert h.scores["hue_spread_deg"] <= 48.0
+    assert h.passed is True, h.issues

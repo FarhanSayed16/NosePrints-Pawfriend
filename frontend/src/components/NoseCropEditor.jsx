@@ -3,13 +3,12 @@ import { toJpegFile } from "../utils/imageFile";
 import "./NoseCropEditor.css";
 
 const MIN_NORM = 0.05;
-const MIN_PX_SOFT = 96;
+const MIN_PX_SOFT = 72;
 const CORNER_HANDLES = ["nw", "ne", "se", "sw"];
-const EDGE_HANDLES = ["n", "e", "s", "w"];
 const NUDGE = 0.018;
 
 function defaultBox() {
-  return { x1: 0.38, y1: 0.32, x2: 0.62, y2: 0.56 };
+  return { x1: 0.36, y1: 0.30, x2: 0.64, y2: 0.58 };
 }
 
 function clampBox(next) {
@@ -20,7 +19,16 @@ function clampBox(next) {
   return { x1, y1, x2, y2 };
 }
 
-export default function NoseCropEditor({ imageUrl, initialBox, message, onConfirm, onCancel }) {
+export default function NoseCropEditor({
+  imageUrl,
+  initialBox,
+  message,
+  errorMessage = "",
+  busy = false,
+  onConfirm,
+  onCancel,
+  onBoxChange,
+}) {
   const imgRef = useRef(null);
   const frameRef = useRef(null);
   const [box, setBox] = useState(initialBox || defaultBox());
@@ -33,10 +41,11 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
   const boxRef = useRef(box);
   boxRef.current = box;
 
+  const isBusy = confirming || busy;
   const found = Boolean(message && /nose found/i.test(message));
   const boxFrac =
     Math.max(0, box.x2 - box.x1) * Math.max(0, box.y2 - box.y1);
-  const needsTighten = boxFrac > 0.12;
+  const needsTighten = boxFrac > 0.25;
 
   useEffect(() => {
     setBox(initialBox || defaultBox());
@@ -69,12 +78,10 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
     return clampBox(next);
   };
 
-  const beginDrag = (event, handle) => {
-    event.preventDefault();
-    event.stopPropagation();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+  const startPointerSession = (event, handle, startBox) => {
     const p = clientToNorm(event.clientX, event.clientY);
-    dragRef.current = { handle, start: p, orig: { ...boxRef.current } };
+    dragRef.current = { handle, start: p, orig: { ...startBox } };
+    onBoxChange?.();
 
     const onMove = (ev) => {
       if (!dragRef.current) return;
@@ -93,7 +100,15 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
     window.addEventListener("pointercancel", onUp);
   };
 
+  const beginDrag = (event, handle) => {
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    startPointerSession(event, handle, boxRef.current);
+  };
+
   const scaleBox = (factor) => {
+    onBoxChange?.();
     setBox((current) => {
       const cx = (current.x1 + current.x2) / 2;
       const cy = (current.y1 + current.y2) / 2;
@@ -109,6 +124,7 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
   };
 
   const nudge = (dx, dy) => {
+    onBoxChange?.();
     setBox((current) => applyHandle(current, "move", dx, dy));
   };
 
@@ -179,13 +195,13 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
       const fracW = sw / img.naturalWidth;
       const fracH = sh / img.naturalHeight;
       if (Math.min(sw, sh) < MIN_PX_SOFT) {
-        setWarn("Box is small — enlarge so the wet nose leather fills the circle.");
-      } else if (fracW > 0.42 || fracH > 0.42) {
+        setWarn("Box is small — drag corners outward or tap + so the nose fills the circle.");
+      } else if (fracW > 0.56 || fracH > 0.56) {
         setWarn(
-          "Still too wide — tap Tighten, then pinch until ONLY black/pink leather fills the circle.",
+          "Box is too wide — tap Tighten, or tap directly on the nose to frame only leather.",
         );
-      } else if (fracW > 0.28 || fracH > 0.28) {
-        setWarn("Tighten until ONLY the wet nose leather fills the circle (not fur or muzzle).");
+      } else if (fracW > 0.40 || fracH > 0.40) {
+        setWarn("Tighten slightly so mostly wet nose leather fills the circle (not ears or fur).");
       } else {
         setWarn("");
       }
@@ -194,13 +210,13 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
   }, [box, imageUrl]);
 
   const confirm = async () => {
-    if (confirming) return;
+    if (isBusy) return;
     const fracW = Math.max(0, box.x2 - box.x1);
     const fracH = Math.max(0, box.y2 - box.y1);
-    // Soft block: loose snout boxes always fail likeness — force Tighten first.
-    if (fracW > 0.34 || fracH > 0.34 || fracW * fracH > 0.12) {
+    // Soft block only when box spans most of the scene (e.g. whole dog/room).
+    if (fracW > 0.56 || fracH > 0.56 || fracW * fracH > 0.28) {
       setWarn(
-        "Box still too wide — tap Tighten (or pinch) until ONLY the wet nose leather fills the circle, then confirm.",
+        "Box still covers too much of the photo — tap Tighten or pinch around ONLY the nose leather.",
       );
       return;
     }
@@ -218,9 +234,10 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
       ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
       const file = await toJpegFile(blob, "nose-crop.jpg", { quality: 0.92 });
-      onConfirm(file);
+      await onConfirm(file);
     } catch {
       setWarn("Could not create crop — try again.");
+    } finally {
       setConfirming(false);
     }
   };
@@ -242,12 +259,18 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
   return (
     <div className="crop-editor">
       <div className={`crop-banner ${found ? "ok" : "assist"}`}>
-        <strong>{found ? "Nose found — tighten leather into the circle" : "Frame the nose leather"}</strong>
+        <strong>{found ? "Nose found — adjust box around nose leather" : "Position the box over the nose"}</strong>
         <span>
-          {message ||
-            "Pinch until ONLY the wet black/pink nose leather fills the circle, then confirm."}
+          Drag inside the box to move it, or drag the 4 corners / pinch to frame ONLY the nose leather.
         </span>
       </div>
+
+      {errorMessage && (
+        <div className="crop-error-card" role="alert">
+          <strong>Could not use that crop</strong>
+          <span>{errorMessage}</span>
+        </div>
+      )}
 
       <div className="crop-stage">
         <div className="crop-frame" ref={frameRef}>
@@ -258,18 +281,15 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
             draggable={false}
             onLoad={() => setBox((current) => ({ ...current }))}
           />
-          <div className="crop-dim" style={dim.top} onPointerDown={(e) => beginDrag(e, "move")} />
-          <div className="crop-dim" style={dim.bottom} onPointerDown={(e) => beginDrag(e, "move")} />
-          <div className="crop-dim" style={dim.left} onPointerDown={(e) => beginDrag(e, "move")} />
-          <div className="crop-dim" style={dim.right} onPointerDown={(e) => beginDrag(e, "move")} />
-          <div className="crop-leather-guide" aria-hidden />
+          <div className="crop-dim" style={dim.top} />
+          <div className="crop-dim" style={dim.bottom} />
+          <div className="crop-dim" style={dim.left} />
+          <div className="crop-dim" style={dim.right} />
           <div className="crop-box" style={style} onPointerDown={(e) => beginDrag(e, "move")}>
+            <span className="crop-inner-circle" aria-hidden />
             <span className="crop-crosshair" aria-hidden />
             {CORNER_HANDLES.map((h) => (
               <span key={h} className={`crop-handle ${h}`} onPointerDown={(e) => beginDrag(e, h)} />
-            ))}
-            {EDGE_HANDLES.map((h) => (
-              <span key={h} className={`crop-handle edge ${h}`} onPointerDown={(e) => beginDrag(e, h)} />
             ))}
           </div>
         </div>
@@ -283,10 +303,10 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
 
         <div className="crop-tools">
           <div className="crop-tool-row" role="group" aria-label="Resize">
-            <button className="crop-tool" type="button" onClick={() => scaleBox(0.8)} title="Smaller">
+            <button className="crop-tool" type="button" onClick={() => scaleBox(0.8)} title="Smaller" disabled={isBusy}>
               −
             </button>
-            <button className="crop-tool" type="button" onClick={() => scaleBox(1.2)} title="Larger">
+            <button className="crop-tool" type="button" onClick={() => scaleBox(1.25)} title="Larger" disabled={isBusy}>
               +
             </button>
             <button
@@ -294,13 +314,18 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
               type="button"
               onClick={() => scaleBox(0.68)}
               title="Shrink box onto nose leather"
+              disabled={isBusy}
             >
               Tighten
             </button>
             <button
               className="crop-tool"
               type="button"
-              onClick={() => setBox(initialBox || defaultBox())}
+              onClick={() => {
+                onBoxChange?.();
+                setBox(initialBox || defaultBox());
+              }}
+              disabled={isBusy}
             >
               Reset
             </button>
@@ -309,19 +334,19 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
           <div className="crop-move-block">
             <span className="crop-move-label">Nudge box</span>
             <div className="crop-dpad" role="group" aria-label="Move crop box">
-              <button className="crop-dpad-btn up" type="button" onClick={() => nudge(0, -NUDGE)} aria-label="Move up">
+              <button className="crop-dpad-btn up" type="button" onClick={() => nudge(0, -NUDGE)} aria-label="Move up" disabled={isBusy}>
                 ↑
               </button>
-              <button className="crop-dpad-btn left" type="button" onClick={() => nudge(-NUDGE, 0)} aria-label="Move left">
+              <button className="crop-dpad-btn left" type="button" onClick={() => nudge(-NUDGE, 0)} aria-label="Move left" disabled={isBusy}>
                 ←
               </button>
               <button className="crop-dpad-btn center" type="button" disabled aria-hidden>
                 ·
               </button>
-              <button className="crop-dpad-btn right" type="button" onClick={() => nudge(NUDGE, 0)} aria-label="Move right">
+              <button className="crop-dpad-btn right" type="button" onClick={() => nudge(NUDGE, 0)} aria-label="Move right" disabled={isBusy}>
                 →
               </button>
-              <button className="crop-dpad-btn down" type="button" onClick={() => nudge(0, NUDGE)} aria-label="Move down">
+              <button className="crop-dpad-btn down" type="button" onClick={() => nudge(0, NUDGE)} aria-label="Move down" disabled={isBusy}>
                 ↓
               </button>
             </div>
@@ -331,16 +356,15 @@ export default function NoseCropEditor({ imageUrl, initialBox, message, onConfir
 
       {warn && <p className="crop-warn">{warn}</p>}
       <p className="crop-hint">
-        Drag the box or pinch with two fingers. Pinch until ONLY the wet nose leather fills the
-        circle, then confirm.
+        Drag inside the frame to move it, or drag corners to resize around the nose leather.
       </p>
 
       <div className="crop-actions">
-        <button className="btn btn-outline" type="button" onClick={onCancel} disabled={confirming}>
+        <button className="btn btn-outline" type="button" onClick={onCancel} disabled={isBusy}>
           Cancel
         </button>
-        <button className="btn btn-primary" type="button" onClick={confirm} disabled={confirming}>
-          {confirming ? "Working…" : "Use this crop"}
+        <button className="btn btn-primary" type="button" onClick={confirm} disabled={isBusy}>
+          {isBusy ? "Checking crop…" : "Use this crop"}
         </button>
       </div>
     </div>
