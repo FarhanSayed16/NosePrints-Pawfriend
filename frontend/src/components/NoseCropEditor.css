@@ -286,6 +286,27 @@
   border-color: rgba(27, 140, 190, 0.45);
 }
 
+.crop-nudge-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  margin-bottom: 0.35rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 8px;
+  border: 1px solid rgba(27, 140, 190, 0.25);
+  background: #f5fafc;
+  color: #2a4a58;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.crop-nudge-toggle:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .crop-move-block {
   display: flex;
   flex-direction: column;
