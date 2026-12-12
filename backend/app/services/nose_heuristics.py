@@ -308,9 +308,10 @@ def assess_nose_crop_heuristics(
         )
 
     # Grid alone can false-trigger on smooth ellipses; require elevated edges too (keyboards).
-    if grid > settings.NOSE_MAX_GRID_REGULARITY and ed > 0.06:
+    # Extremely high regularity (bags with zipper lines, UI bezels) still reject even if smooth.
+    if grid > settings.NOSE_MAX_GRID_REGULARITY and (ed > 0.06 or grid > 0.42):
         issues.append(
-            "Image looks like a regular grid (keyboard/mesh). Upload a close-up of the dog's nose."
+            "Image looks like a regular grid (keyboard/mesh/bag edge). Upload a close-up of the dog's nose."
         )
 
     if cf > settings.NOSE_MAX_COLORFULNESS:

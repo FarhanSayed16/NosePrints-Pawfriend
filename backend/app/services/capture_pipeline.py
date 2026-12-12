@@ -160,12 +160,20 @@ def prepare_nose_scan(image_bytes: bytes, *, pre_cropped: bool = False) -> Prepa
         likeness = float(provisional.scores.get("nose_likeness", 0.0))
         skin = float(provisional.scores.get("human_skin", 0.0))
         dark_c = float(provisional.scores.get("dark_center", 0.0))
+        edge = float(provisional.scores.get("edge_density", 0.0))
+        grid = float(provisional.scores.get("grid_regularity", 0.0))
+        colorful = float(provisional.scores.get("colorfulness", 0.0))
+        # Soft-accept only strong leather — never promote bags/screens/grids that
+        # barely clear likeness after a YOLO miss.
         if (
             provisional.passed
             and min(fh, fw) >= 64
             and likeness >= settings.NOSE_SOFT_MISS_MIN_LIKENESS
             and skin < settings.NOSE_MAX_HUMAN_SKIN
             and dark_c >= settings.NOSE_MIN_DARK_CENTER
+            and edge <= settings.NOSE_MAX_EDGE_DENSITY
+            and grid <= settings.NOSE_MAX_GRID_REGULARITY
+            and colorful <= settings.NOSE_MAX_COLORFULNESS
         ):
             detection = DetectionResult(
                 original=full,
