@@ -46,7 +46,7 @@ $deployArgs = @(
     "--memory", "2Gi",
     "--cpu", "1",
     "--timeout", "300",
-    "--set-env-vars", "SERVE_FRONTEND=true,DEBUG=false,FRONTEND_DIR=/app/frontend_dist"
+    "--set-env-vars", "SERVE_FRONTEND=true,DEBUG=false,DATABASE_SSL_VERIFY=true,FRONTEND_DIR=/app/frontend_dist"
 )
 
 if (Test-Path (Join-Path $Root $EnvFile)) {
