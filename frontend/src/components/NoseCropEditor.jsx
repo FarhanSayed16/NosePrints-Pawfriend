@@ -35,6 +35,7 @@ export default function NoseCropEditor({
   const [preview, setPreview] = useState(null);
   const [warn, setWarn] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [showNudge, setShowNudge] = useState(false);
   const dragRef = useRef(null);
   const pinchRef = useRef(null);
   const previewTimer = useRef(null);
@@ -332,7 +333,15 @@ export default function NoseCropEditor({
           </div>
 
           <div className="crop-move-block">
-            <span className="crop-move-label">Nudge box</span>
+            <button
+              type="button"
+              className="crop-nudge-toggle"
+              onClick={() => setShowNudge((v) => !v)}
+              disabled={isBusy}
+            >
+              {showNudge ? "Hide nudge" : "Nudge box"}
+            </button>
+            {showNudge && (
             <div className="crop-dpad" role="group" aria-label="Move crop box">
               <button className="crop-dpad-btn up" type="button" onClick={() => nudge(0, -NUDGE)} aria-label="Move up" disabled={isBusy}>
                 ↑
@@ -350,6 +359,7 @@ export default function NoseCropEditor({
                 ↓
               </button>
             </div>
+            )}
           </div>
         </div>
       </div>

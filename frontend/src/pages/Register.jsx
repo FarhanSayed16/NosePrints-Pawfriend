@@ -2,7 +2,7 @@ import { useState } from "react";
 import AppearancePhoto from "../components/AppearancePhoto";
 import PhotoIntake from "../components/PhotoIntake";
 import Icon from "../components/Icon";
-import { formatApiError, registerOwnerAndDog, uploadNosePrint, uploadProfilePhoto } from "../services/api";
+import { formatApiError, getNosePrints, registerOwnerAndDog, uploadNosePrint, uploadProfilePhoto } from "../services/api";
 import { formatCaptureError } from "../utils/imageFile";
 import "./Register.css";
 
@@ -19,6 +19,7 @@ export default function Register() {
   const [uploadedPrints, setUploadedPrints] = useState(0);
   const [uploadTotal, setUploadTotal] = useState(0);
   const [uploadPhase, setUploadPhase] = useState("");
+  const [printSlots, setPrintSlots] = useState([]); // { index, status: saved|failed, message? }
   const [appearanceFile, setAppearanceFile] = useState(null);
   const [lookForce, setLookForce] = useState(false);
   const [noseCropping, setNoseCropping] = useState(false);
@@ -57,15 +58,28 @@ export default function Register() {
     }
   };
 
+  const refreshSavedPrintCount = async () => {
+    if (!createdDog?.id) return 0;
+    try {
+      const res = await getNosePrints(createdDog.id);
+      const n = Array.isArray(res.data) ? res.data.length : 0;
+      setUploadedPrints(n);
+      return n;
+    } catch {
+      return uploadedPrints;
+    }
+  };
+
   const handleNoseCapture = async (blobs, meta = {}) => {
     setLoading(true);
     setError(null);
     const images = Array.isArray(blobs) ? blobs : [blobs];
     const preCropped = Boolean(meta.preCropped);
     setUploadTotal(images.length);
-    setUploadedPrints(0);
 
-    let successCount = 0;
+    const alreadySaved = await refreshSavedPrintCount();
+    let successCount = alreadySaved;
+    const slots = [];
     const failures = [];
     for (let i = 0; i < images.length; i++) {
       setUploadPhase(`Checking nose print ${i + 1} of ${images.length}…`);
@@ -73,18 +87,27 @@ export default function Register() {
         await uploadNosePrint(createdDog.id, images[i], { preCropped });
         successCount++;
         setUploadedPrints(successCount);
+        slots.push({ index: i + 1, status: "saved" });
       } catch (err) {
-        failures.push(formatCaptureError(err, "This photo did not pass the quality check"));
+        const message = formatCaptureError(err, "This photo did not pass the quality check");
+        failures.push(message);
+        slots.push({ index: i + 1, status: "failed", message });
         console.error("Upload failed:", err);
       }
     }
 
+    setPrintSlots(slots);
+    const totalSaved = await refreshSavedPrintCount();
     setUploadPhase("");
-    if (successCount >= 3) {
+    if (totalSaved >= 3) {
       setStep(5);
-    } else if (successCount > 0) {
+    } else if (totalSaved > 0) {
+      const failedIdx = slots.filter((s) => s.status === "failed").map((s) => s.index);
       setError(
-        `Only ${successCount} of ${images.length} nose prints saved. Need at least 3 good crops — retake the failed ones.`
+        `${totalSaved} print(s) saved on this dog. Need ${3 - totalSaved} more. ` +
+          (failedIdx.length
+            ? `Failed this batch: #${failedIdx.join(", #")} — retake only those (or add new crops).`
+            : "Add more good leather crops."),
       );
     } else {
       setError(failures[0] || "None of the photos could be saved. Try a closer, sharper nose crop.");
@@ -319,6 +342,24 @@ export default function Register() {
                 </ul>
               )}
             </div>
+            {uploadedPrints > 0 && uploadedPrints < 3 && (
+              <p className="capture-hint" style={{ marginBottom: "0.75rem" }}>
+                {uploadedPrints}/3 nose prints already saved for this dog — add {3 - uploadedPrints} more.
+              </p>
+            )}
+            {printSlots.length > 0 && (
+              <ul className="print-slot-list" aria-label="Nose print batch status">
+                {printSlots.map((s) => (
+                  <li
+                    key={s.index}
+                    className={`print-slot print-slot--${s.status === "saved" ? "ok" : "fail"}`}
+                  >
+                    Print #{s.index}:{" "}
+                    {s.status === "saved" ? "saved" : `failed — retake this one (${s.message || "quality"})`}
+                  </li>
+                ))}
+              </ul>
+            )}
             <PhotoIntake
               onCapture={handleNoseCapture}
               mode="multi"
@@ -338,7 +379,7 @@ export default function Register() {
                   {uploadPhase || "Uploading nose prints…"}
                 </p>
                 <p className="upload-progress-count">
-                  {uploadedPrints} of {uploadTotal} saved
+                  {uploadedPrints} saved on dog (batch {uploadTotal || 0})
                 </p>
                 <div className="upload-progress-bar">
                   <div
