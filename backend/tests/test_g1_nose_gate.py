@@ -309,3 +309,25 @@ def test_dark_shadow_rgb_tint_does_not_trigger_hue_spread_on_dog_nose():
     h = assess_nose_crop_heuristics(crop, pre_cropped=True)
     assert h.scores["hue_spread_deg"] <= 48.0
     assert h.passed is True, h.issues
+
+
+def test_adversarial_asphalt_bag_screen_fail_heuristics(fixtures):
+    """Expanded junk: asphalt, smooth black bag, bright UI screen must not look like nose leather."""
+    for key in ("asphalt", "black_bag", "screen_ui"):
+        img = _bgr_from_bytes(fixtures[key].read_bytes())
+        result = assess_nose_crop_heuristics(img, pre_cropped=True)
+        assert result.passed is False, f"{key} unexpectedly passed: {result.scores}"
+
+
+def test_soft_accept_rejects_adversarial_junk_on_yolo_miss(fixtures):
+    """pre_cropped soft-accept must not promote asphalt/bag/screen when YOLO misses."""
+    for key in ("asphalt", "black_bag", "screen_ui", "keyboard"):
+        data = fixtures[key].read_bytes()
+        img = _bgr_from_bytes(data)
+        miss = DetectionResult(original=img, crop=None, bbox=None, confidence=0.0)
+        with patch("app.services.capture_pipeline.nose_detector") as det:
+            det.is_loaded = True
+            det.detect.return_value = miss
+            with pytest.raises(HTTPException) as exc:
+                prepare_nose_scan(data, pre_cropped=True)
+            assert exc.value.status_code == 422
